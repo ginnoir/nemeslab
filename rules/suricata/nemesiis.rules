@@ -1,0 +1,49 @@
+# NemesIIS (CVE-2026-142748) - Suricata 7 rules for the detection lab.
+# Local SID range 9142700-9142799. Validate against the lab pcap with tools/run-suricata.ps1.
+#
+# Request-side rules look at http.uri.raw (the URL as sent). The exploit only works on plain
+# GET paths, so these see it on any HTTP sensor in front of IIS, or behind TLS termination.
+# The flowbit "nemesiis.req" ties the response rules to an exploit-shaped request.
+
+# --- Request: exploit structure -------------------------------------------------------------
+
+# Path-portion code injection: a curly quote (U+201C/U+201D, or fullwidth U+FF02) before a
+# U+2028/U+2029 line separator, all before the first '?'. Breaks out of #ExternalSource("...").
+alert http any any -> $HTTP_SERVERS any (msg:"NEMESLAB CVE-2026-142748 NemesIIS #ExternalSource breakout (curly quote + U+2028 in path)"; flow:established,to_server; http.method; content:"GET"; http.uri.raw; content:"%E2%80%A"; nocase; pcre:"/^[^?]*(?:%E2%80%9[CD]|%EF%BC%82)[^?]*%E2%80%A[89]/i"; flowbits:set,nemesiis.req; reference:cve,2026-142748; reference:url,www.vulncheck.com/blog/cve-2026-142748-nemesiis; classtype:web-application-attack; sid:9142701; rev:1; metadata:created_at 2026_12_09, confidence High;)
+
+# Same breakout sent as raw UTF-8 bytes instead of percent-encoding.
+alert http any any -> $HTTP_SERVERS any (msg:"NEMESLAB CVE-2026-142748 NemesIIS #ExternalSource breakout (raw UTF-8 U+2028 in path)"; flow:established,to_server; http.uri.raw; content:"|E2 80 A8|"; pcre:"/^[^?]*(?:\xE2\x80[\x9C\x9D]|\xEF\xBC\x82)[^?]*\xE2\x80[\xA8\xA9]/"; flowbits:set,nemesiis.req; reference:cve,2026-142748; classtype:web-application-attack; sid:9142702; rev:1;)
+
+# Landing page: the ASP.NET Web Administration Tool default.aspx in WinSxS, reached by
+# legacy "..." traversal under a cookieless (X(...)) token.
+alert http any any -> $HTTP_SERVERS any (msg:"NEMESLAB CVE-2026-142748 NemesIIS WinSxS aspnet_webadmin page via cookieless path"; flow:established,to_server; http.uri.raw; content:"/(X("; nocase; content:"aspnet_webadmin_"; nocase; distance:0; content:"default.aspx"; nocase; distance:0; flowbits:set,nemesiis.req; reference:cve,2026-142748; classtype:web-application-attack; sid:9142703; rev:1; metadata:confidence High;)
+
+# Path/query confusion: "..." traversal segments, then "/..?" and backslash traversal in the query.
+alert http any any -> $HTTP_SERVERS any (msg:"NEMESLAB CVE-2026-142748 NemesIIS legacy triple-dot traversal with /..? query confusion"; flow:established,to_server; http.uri.raw; content:"/.../"; content:"/..?"; distance:0; content:"|5c|.."; distance:0; flowbits:set,nemesiis.req; reference:cve,2026-142748; classtype:web-application-attack; sid:9142704; rev:1;)
+
+# Broader canonicalisation shape (no cookieless token needed): "..." / "..%20" segments.
+alert http any any -> $HTTP_SERVERS any (msg:"NEMESLAB CVE-2026-142748 NemesIIS legacy dot-segment traversal in path (hunting)"; flow:established,to_server; http.uri.raw; content:".."; pcre:"/^[^?]*(?:[\/\\]|%2f|%5c)(?:\.|%2e){2}(?:\.|%2e|%20)+(?:[\/\\]|%2f|%5c)/i"; reference:cve,2026-142748; classtype:web-application-attack; sid:9142705; rev:1; metadata:confidence Medium;)
+
+# VB.NET statements in the URL path (PoC and close derivatives).
+alert http any any -> $HTTP_SERVERS any (msg:"NEMESLAB CVE-2026-142748 NemesIIS VB.NET constructor/preprocessor tokens in URL"; flow:established,to_server; http.uri.raw; content:"Sub%20New"; nocase; pcre:"/(?:%23|#)(?:If|Const|EndIf)\b/i"; flowbits:set,nemesiis.req; reference:cve,2026-142748; classtype:web-application-attack; sid:9142706; rev:1;)
+
+# Public tooling fingerprints.
+alert http any any -> $HTTP_SERVERS any (msg:"NEMESLAB CVE-2026-142748 NemesIIS public PoC User-Agent"; flow:established,to_server; http.user_agent; content:"nemesiis-cve-2026-142748-poc"; nocase; reference:url,github.com/dinosn/CVE-2026-142748; classtype:web-application-attack; sid:9142707; rev:1;)
+
+alert http any any -> $HTTP_SERVERS any (msg:"NEMESLAB CVE-2026-142748 NemesIIS PoC version probe /a%22b.aspx"; flow:established,to_server; http.uri.raw; content:"/a%22b.aspx"; nocase; endswith; reference:url,github.com/dinosn/CVE-2026-142748; classtype:attempted-recon; sid:9142708; rev:1; metadata:confidence Low;)
+
+# --- Response: success indicators -----------------------------------------------------------
+
+alert http $HTTP_SERVERS any -> any any (msg:"NEMESLAB CVE-2026-142748 NemesIIS PoC success marker in response body"; flow:established,to_client; file.data; content:"NEMESIIS-RCE:"; reference:url,github.com/dinosn/CVE-2026-142748; classtype:successful-admin; sid:9142710; rev:1;)
+
+alert http $HTTP_SERVERS any -> any any (msg:"NEMESLAB CVE-2026-142748 NemesIIS PoC success header X-NemesIIS"; flow:established,to_client; http.header_names; content:"|0d 0a|X-NemesIIS|0d 0a|"; nocase; reference:url,github.com/dinosn/CVE-2026-142748; classtype:successful-admin; sid:9142711; rev:1;)
+
+# Any 200 to an exploit-shaped request: the injected code ran (marker-independent).
+alert http $HTTP_SERVERS any -> any any (msg:"NEMESLAB CVE-2026-142748 NemesIIS exploit request answered 200 (likely code execution)"; flow:established,to_client; flowbits:isset,nemesiis.req; http.stat_code; content:"200"; classtype:successful-admin; sid:9142712; rev:1; metadata:confidence High;)
+
+# 500 to an exploit-shaped request: page compiled but code did not run (C# app, replayed nonce,
+# Classic pipeline) - still an attempt that reached the compiler.
+alert http $HTTP_SERVERS any -> any any (msg:"NEMESLAB CVE-2026-142748 NemesIIS exploit request answered 500 (reached compilation)"; flow:established,to_client; flowbits:isset,nemesiis.req; http.stat_code; content:"500"; classtype:web-application-attack; sid:9142713; rev:1;)
+
+# 400 with an 11-byte "Bad Request" body: the patched build rejecting the URL (README).
+alert http $HTTP_SERVERS any -> any any (msg:"NEMESLAB CVE-2026-142748 NemesIIS exploit request rejected 400 (patched host or front end)"; flow:established,to_client; flowbits:isset,nemesiis.req; http.stat_code; content:"400"; classtype:attempted-admin; sid:9142714; rev:1; metadata:confidence Info;)

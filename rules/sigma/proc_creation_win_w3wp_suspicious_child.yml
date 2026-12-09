@@ -1,0 +1,52 @@
+title: IIS Worker or ASP.NET Compiler Spawning a Shell or LOLBin (NemesIIS Follow-on)
+id: 7ff34f33-f5e3-42dd-bf03-50f5c1bfbacb
+status: experimental
+description: |
+  Code injected through NemesIIS runs in the page's Shared Sub New inside w3wp.exe. The public PoC
+  only writes a marker, but a weaponised payload would typically start a shell or LOLBin from
+  w3wp.exe (Process.Start). Also covers the compiler being abused as the parent.
+references:
+  - https://www.vulncheck.com/blog/cve-2026-142748-nemesiis
+author: NemesLab
+date: 2026-12-09
+tags:
+  - attack.execution
+  - attack.t1059
+  - attack.persistence
+  - attack.t1505.003
+  - cve.2026-142748
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  sel_parent:
+    ParentImage|endswith:
+      - '\w3wp.exe'
+      - '\vbc.exe'
+      - '\csc.exe'
+  sel_child:
+    Image|endswith:
+      - '\cmd.exe'
+      - '\powershell.exe'
+      - '\pwsh.exe'
+      - '\whoami.exe'
+      - '\net.exe'
+      - '\net1.exe'
+      - '\nltest.exe'
+      - '\certutil.exe'
+      - '\bitsadmin.exe'
+      - '\mshta.exe'
+      - '\rundll32.exe'
+      - '\regsvr32.exe'
+      - '\wmic.exe'
+      - '\curl.exe'
+      - '\systeminfo.exe'
+      - '\tasklist.exe'
+      - '\quser.exe'
+  filter_compiler_helper:
+    ParentImage|endswith: '\vbc.exe'
+    Image|endswith: '\cvtres.exe'
+  condition: sel_parent and sel_child and not filter_compiler_helper
+falsepositives:
+  - Web applications that legitimately shell out (rare; baseline first)
+level: high

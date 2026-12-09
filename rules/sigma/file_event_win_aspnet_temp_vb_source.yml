@@ -1,0 +1,26 @@
+title: ASP.NET Generated VB.NET Source Written by IIS Worker (NemesIIS Hunting)
+id: c3fcf0f4-5af8-4ced-9e65-bde94e9c872d
+status: experimental
+description: |
+  w3wp.exe writes App_Web_*.N.vb (generated page source) and its .cmdline into Temporary ASP.NET
+  Files right before running vbc.exe. On a site with no VB.NET pages this only happens when
+  something forces a VB compile, as NemesIIS does with the WinSxS default.aspx. Pair with the
+  YARA rule NemesIIS_Generated_VB_Source_Injection on the Sysmon FileDelete archive for content.
+author: NemesLab
+date: 2026-12-09
+tags:
+  - attack.initial-access
+  - attack.t1190
+  - cve.2026-142748
+logsource:
+  category: file_event
+  product: windows
+detection:
+  selection:
+    Image|endswith: '\w3wp.exe'
+    TargetFilename|contains: '\Temporary ASP.NET Files\'
+    TargetFilename|endswith: '.vb'
+  condition: selection
+falsepositives:
+  - Non-precompiled VB.NET web applications
+level: low

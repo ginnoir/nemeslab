@@ -1,0 +1,28 @@
+title: NemesIIS CVE-2026-142748 Public PoC Tooling
+id: 8640b554-6b04-4e66-b9e4-f89ffc0a5b6c
+status: experimental
+description: |
+  The public dinosn PoC sends User-Agent "nemesiis-cve-2026-142748-poc" and, when no marker comes
+  back, probes "/a%22b.aspx" to read the ASP.NET version from a detailed error page. Trivially
+  changed by an attacker: use it to catch unmodified scanning, not as the primary detection.
+references:
+  - https://github.com/dinosn/CVE-2026-142748
+author: NemesLab
+date: 2026-12-09
+tags:
+  - attack.reconnaissance
+  - attack.t1595.002
+  - cve.2026-142748
+logsource:
+  category: webserver
+detection:
+  sel_ua:
+    c-useragent|contains: 'nemesiis-cve-2026-142748-poc'
+  sel_probe:
+    cs-uri-stem:
+      - '/a"b.aspx'
+      - '/a%22b.aspx'
+  condition: sel_ua or sel_probe
+falsepositives:
+  - Authorized scanning
+level: medium

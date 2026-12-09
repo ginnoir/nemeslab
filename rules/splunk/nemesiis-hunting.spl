@@ -1,0 +1,54 @@
+``` NemesIIS (CVE-2026-142748) - Splunk hunting searches. Field names follow Splunk_TA_microsoft-iis
+    (ms:iis:auto / ms:iis:default:85) and Splunk_TA_microsoft_sysmon. Adjust index/sourcetype. ```
+
+``` 1. Exploit-shaped requests in IIS logs (cs_uri_stem is decoded by IIS) ```
+index=iis (sourcetype="ms:iis:*")
+  ( (cs_uri_stem="*WinSxS*" cs_uri_stem="*aspnet_webadmin_b03f5f7f11d50a3a*")
+    OR (cs_uri_stem="*/.../*" cs_uri_stem="*(X(*")
+    OR x_unencoded_url="*aspnet_webadmin_b03f5f7f11d50a3a*"
+    OR cs_User_Agent="*nemesiis-cve-2026-142748-poc*" )
+| eval outcome=case(sc_status=200,"LIKELY EXECUTED", sc_status=500,"reached compilation",
+                    sc_status=400,"rejected (patched/front end)", sc_status=404,"not vulnerable / unknown name",
+                    true(),"status ".sc_status)
+| table _time host s_sitename c_ip cs_method cs_uri_stem cs_uri_query sc_status time_taken cs_User_Agent x_unencoded_url outcome
+| sort - _time
+
+``` 2. Breakout characters + VB code in the path (decoded or encoded) ```
+index=iis sourcetype="ms:iis:*"
+| where (like(cs_uri_stem,"%\%E2\%80\%A8%") OR match(cs_uri_stem,"\x{2028}"))
+    AND match(cs_uri_stem,"(?i)Sub(\+|%20| )New|HttpContext\.Current|#Const")
+| table _time host c_ip cs_uri_stem sc_status
+
+``` 3. Sweep of WinSxS names per source ```
+index=iis sourcetype="ms:iis:*" cs_uri_stem="*aspnet_webadmin_b03f5f7f11d50a3a*"
+| rex field=cs_uri_stem "(?<winsxs>(?:x86|amd64|arm64)_netfx4-aspnet_webadmin_[^/]+)"
+| stats count dc(winsxs) as names values(sc_status) as statuses min(_time) as first max(_time) as last by c_ip host
+| convert ctime(first) ctime(last)
+
+``` 4. Sysmon: w3wp.exe -> vbc.exe compile, with the worker's app pool ```
+index=sysmon EventCode=1 ParentImage="*\\w3wp.exe" Image="*\\vbc.exe" CommandLine="*Temporary ASP.NET Files*"
+| rex field=ParentCommandLine "-ap \"(?<app_pool>[^\"]+)\""
+| stats count min(_time) as first max(_time) as last values(CommandLine) as cmd by host app_pool
+| convert ctime(first) ctime(last)
+
+``` 5. Sysmon: shells / LOLBins from the IIS worker ```
+index=sysmon EventCode=1 (ParentImage="*\\w3wp.exe" OR ParentImage="*\\vbc.exe")
+  (Image="*\\cmd.exe" OR Image="*\\powershell.exe" OR Image="*\\pwsh.exe" OR Image="*\\whoami.exe"
+   OR Image="*\\certutil.exe" OR Image="*\\rundll32.exe" OR Image="*\\mshta.exe" OR Image="*\\net.exe")
+| table _time host ParentImage ParentCommandLine Image CommandLine User
+
+``` 6. Sysmon: generated source + App_Web load + archived deletes in one view ```
+index=sysmon (EventCode=11 OR EventCode=23 OR EventCode=7) "Temporary ASP.NET Files"
+  (Image="*\\w3wp.exe" OR Image="*\\vbc.exe")
+| eval artifact=coalesce(TargetFilename, ImageLoaded)
+| table _time host EventCode Image artifact Hashes
+| sort _time
+
+``` 7. ASP.NET web events in the Application log ```
+index=wineventlog source="WinEventLog:Application" SourceName="ASP.NET 4.0*" (EventCode=1309 OR EventCode=1310)
+  ("aspnet_webadmin_b03f5f7f11d50a3a" OR "Cannot use a leading .. to exit above the top directory")
+| table _time host EventCode Message
+
+``` 8. HTTPERR: http.sys rejecting exploit-shaped URLs (patched hosts / segment > 260 chars) ```
+index=iis sourcetype="ms:iis:httperr" (s_reason="URL" OR s_reason="BadRequest" OR s_reason="URL_Length")
+| table _time host c_ip cs_uri s_reason

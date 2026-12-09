@@ -1,0 +1,37 @@
+title: ASP.NET Web Event Referencing WinSxS aspnet_webadmin Page (NemesIIS)
+id: 3132958a-c58f-4d3f-801a-381c0a43129a
+status: experimental
+description: |
+  ASP.NET health-monitoring events (1309 unhandled exception, 1310 compilation error) in the
+  Application log whose request URL / path points at the WinSxS Web Administration Tool page, or
+  that carry the "leading .." exception the NemesIIS path triggers after the page is created.
+  Replays (same nonce), C# compilation and Classic pipeline produce these on the lab.
+  Event data in these records is positional <Data> elements: map the field to your backend's
+  rendered message / EventData blob.
+references:
+  - https://www.slcyber.io/research/nemesiis-writeup
+author: NemesLab
+date: 2026-12-09
+tags:
+  - attack.initial-access
+  - attack.t1190
+  - cve.2026-142748
+logsource:
+  product: windows
+  service: application
+detection:
+  sel_provider:
+    Provider_Name|startswith: 'ASP.NET 4.0'
+    EventID:
+      - 1309
+      - 1310
+  sel_webadmin:
+    Data|contains: 'aspnet_webadmin_b03f5f7f11d50a3a'
+  sel_leading_dots:
+    Data|contains|all:
+      - 'Cannot use a leading .. to exit above the top directory'
+      - '/(X('
+  condition: sel_provider and (sel_webadmin or sel_leading_dots)
+falsepositives:
+  - None expected on production web servers
+level: high

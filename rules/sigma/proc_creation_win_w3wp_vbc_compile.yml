@@ -1,0 +1,29 @@
+title: IIS Worker Compiling a VB.NET Page (NemesIIS Hunting)
+id: 1e1019e2-5715-4226-a138-8f99a488f81c
+status: experimental
+description: |
+  w3wp.exe launching the .NET Framework VB.NET compiler on a Temporary ASP.NET Files .cmdline.
+  NemesIIS gets a WinSxS page with no language directive compiled as VB.NET, so the compile runs
+  vbc.exe even on sites written entirely in C#. Legitimate on sites that ship VB.NET pages and
+  are not precompiled: baseline per server, then alert on servers that never compile VB.
+references:
+  - https://www.slcyber.io/research/nemesiis-writeup
+author: NemesLab
+date: 2026-12-09
+tags:
+  - attack.execution
+  - attack.t1190
+  - attack.t1127
+  - cve.2026-142748
+logsource:
+  category: process_creation
+  product: windows
+detection:
+  selection:
+    ParentImage|endswith: '\w3wp.exe'
+    Image|endswith: '\vbc.exe'
+    CommandLine|contains: 'Temporary ASP.NET Files'
+  condition: selection
+falsepositives:
+  - Non-precompiled ASP.NET applications with VB.NET pages (first request after deploy or app restart)
+level: low

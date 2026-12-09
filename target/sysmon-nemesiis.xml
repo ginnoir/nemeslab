@@ -1,0 +1,124 @@
+<!--
+  Sysmon config for the NemesIIS (CVE-2026-142748) detection lab.
+  Lab use: it favours completeness over noise. Do NOT ship this to production as-is.
+
+  What each event is for:
+    1   ProcessCreate   w3wp.exe -> vbc.exe/csc.exe (ASP.NET CodeDom compile of the injected page),
+                        vbc.exe -> cvtres.exe, and any w3wp.exe -> shell/LOLBin post-exploitation.
+                        Everything is logged (lab), so baseline compiles are visible too.
+    7   ImageLoad       App_Web_*.dll (the compiled, attacker-influenced page) mapped into w3wp.exe.
+    11  FileCreate      Temporary ASP.NET Files: *.vb, *.cmdline, *.out, *.err, *.res, App_Web_*.dll,
+                        *.compiled (persistent XML pointing at the WinSxS virtual path); webroots.
+    23  FileDelete      ARCHIVES the generated *.vb source and *.cmdline before ASP.NET deletes them,
+                        so the injected VB.NET is recoverable without turning on debug compilation.
+    3   NetworkConnect  outbound from w3wp.exe / vbc.exe (callback payloads, e.g. WebClient).
+    22  DnsQuery        DNS from w3wp.exe.
+    13  RegistryEvent   persistence keys touched by w3wp.exe children.
+-->
+<Sysmon schemaversion="4.90">
+  <HashAlgorithms>SHA256,IMPHASH</HashAlgorithms>
+  <CheckRevocation>False</CheckRevocation>
+  <ArchiveDirectory>NemesLabSysmonArchive</ArchiveDirectory>
+  <EventFiltering>
+
+    <!-- 1: all process creation (lab) -->
+    <RuleGroup name="" groupRelation="or">
+      <ProcessCreate onmatch="exclude" />
+    </RuleGroup>
+
+    <!-- 5: process termination, for lifetime of compiler processes -->
+    <RuleGroup name="" groupRelation="or">
+      <ProcessTerminate onmatch="include">
+        <Image condition="end with">\vbc.exe</Image>
+        <Image condition="end with">\csc.exe</Image>
+        <Image condition="end with">\cvtres.exe</Image>
+        <Image condition="end with">\w3wp.exe</Image>
+      </ProcessTerminate>
+    </RuleGroup>
+
+    <!-- 7: assemblies mapped into IIS workers and compilers -->
+    <RuleGroup name="" groupRelation="or">
+      <ImageLoad onmatch="include">
+        <Rule name="NemesLab_AppWeb_into_w3wp" groupRelation="and">
+          <Image condition="end with">\w3wp.exe</Image>
+          <ImageLoaded condition="contains">Temporary ASP.NET Files</ImageLoaded>
+        </Rule>
+        <ImageLoaded condition="contains">\App_Web_</ImageLoaded>
+        <Rule name="NemesLab_compiler_loads" groupRelation="and">
+          <Image condition="end with">\vbc.exe</Image>
+          <ImageLoaded condition="end with">.dll</ImageLoaded>
+        </Rule>
+      </ImageLoad>
+    </RuleGroup>
+
+    <!-- 11: compilation artifacts and webroot writes -->
+    <RuleGroup name="" groupRelation="or">
+      <FileCreate onmatch="include">
+        <TargetFilename condition="contains">\Temporary ASP.NET Files\</TargetFilename>
+        <TargetFilename condition="begin with">C:\inetpub\</TargetFilename>
+        <TargetFilename condition="contains">\WinSxS\</TargetFilename>
+        <Image condition="end with">\w3wp.exe</Image>
+        <Image condition="end with">\vbc.exe</Image>
+        <Image condition="end with">\csc.exe</Image>
+        <Image condition="end with">\cvtres.exe</Image>
+      </FileCreate>
+    </RuleGroup>
+
+    <!-- 23: keep a copy of generated source before ASP.NET cleans it up -->
+    <RuleGroup name="" groupRelation="or">
+      <FileDelete onmatch="include">
+        <Rule name="NemesLab_generated_source" groupRelation="and">
+          <TargetFilename condition="contains">\Temporary ASP.NET Files\</TargetFilename>
+          <TargetFilename condition="end with any">.vb;.cs;.cmdline;.out;.err;.tmp</TargetFilename>
+        </Rule>
+      </FileDelete>
+    </RuleGroup>
+
+    <!-- 26: record (without archiving) every other delete in the temp tree -->
+    <RuleGroup name="" groupRelation="or">
+      <FileDeleteDetected onmatch="include">
+        <TargetFilename condition="contains">\Temporary ASP.NET Files\</TargetFilename>
+      </FileDeleteDetected>
+    </RuleGroup>
+
+    <!-- 3: network from the worker and compilers -->
+    <RuleGroup name="" groupRelation="or">
+      <NetworkConnect onmatch="include">
+        <Image condition="end with">\w3wp.exe</Image>
+        <Image condition="end with">\vbc.exe</Image>
+        <Image condition="end with">\csc.exe</Image>
+        <ParentImage condition="end with">\w3wp.exe</ParentImage>
+      </NetworkConnect>
+    </RuleGroup>
+
+    <!-- 22: DNS from the worker -->
+    <RuleGroup name="" groupRelation="or">
+      <DnsQuery onmatch="include">
+        <Image condition="end with">\w3wp.exe</Image>
+        <Image condition="end with">\vbc.exe</Image>
+      </DnsQuery>
+    </RuleGroup>
+
+    <!-- 12/13/14: registry changes by the worker or its children -->
+    <RuleGroup name="" groupRelation="or">
+      <RegistryEvent onmatch="include">
+        <Image condition="end with">\w3wp.exe</Image>
+        <Image condition="end with">\cmd.exe</Image>
+        <Image condition="end with">\powershell.exe</Image>
+      </RegistryEvent>
+    </RuleGroup>
+
+    <!-- 8/10: remote thread / process access targeting w3wp (in-memory follow-on) -->
+    <RuleGroup name="" groupRelation="or">
+      <CreateRemoteThread onmatch="include">
+        <TargetImage condition="end with">\w3wp.exe</TargetImage>
+      </CreateRemoteThread>
+    </RuleGroup>
+    <RuleGroup name="" groupRelation="or">
+      <ProcessAccess onmatch="include">
+        <SourceImage condition="end with">\w3wp.exe</SourceImage>
+      </ProcessAccess>
+    </RuleGroup>
+
+  </EventFiltering>
+</Sysmon>

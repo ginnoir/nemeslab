@@ -1,0 +1,99 @@
+// NemesIIS (CVE-2026-142748) - Microsoft Sentinel / Defender XDR hunting queries.
+// Each block runs on its own. Adjust the lookback (ago(14d)).
+
+// ---------------------------------------------------------------------------------------
+// 1. IIS W3C (Sentinel W3CIISLog via AMA/MMA): exploit-shaped requests and their outcome.
+//    csUriStem is decoded by IIS, so match both encoded and decoded breakout characters.
+let LS = unicode_codepoints_to_string(dynamic([8232]));   // U+2028
+W3CIISLog
+| where TimeGenerated > ago(14d)
+| where (csUriStem has "WinSxS" and csUriStem has "aspnet_webadmin_b03f5f7f11d50a3a")
+     or (csUriStem has "/.../" and csUriStem has "(X(")
+     or ((csUriStem has "%E2%80%A8" or csUriStem has LS)
+         and (csUriStem has_any ("Sub+New", "Sub%20New", "Sub New", "HttpContext.Current")))
+     or csUserAgent has "nemesiis-cve-2026-142748-poc"
+| extend Outcome = case(scStatus == "200", "LIKELY EXECUTED",
+                        scStatus == "500", "reached compilation",
+                        scStatus == "400", "rejected (patched / front end)",
+                        scStatus == "404", "not vulnerable config / unknown WinSxS name",
+                        strcat("status ", scStatus))
+| project TimeGenerated, Computer, sSiteName, cIP, csMethod, csUriStem, csUriQuery, scStatus,
+          scSubStatus, TimeTaken, csUserAgent, Outcome
+| order by TimeGenerated desc
+
+// ---------------------------------------------------------------------------------------
+// 2. Scanner sweep: one source walking many WinSxS directory names (PoC tries 46, nuclei 21).
+W3CIISLog
+| where TimeGenerated > ago(14d)
+| where csUriStem has "aspnet_webadmin_b03f5f7f11d50a3a"
+| extend WinSxSName = extract(@"((?:x86|amd64|arm64)_netfx4-aspnet_webadmin_[^/]+)", 1, csUriStem)
+| summarize Attempts = count(), Names = dcount(WinSxSName), Statuses = make_set(scStatus),
+            First = min(TimeGenerated), Last = max(TimeGenerated) by cIP, Computer
+| order by Attempts desc
+
+// ---------------------------------------------------------------------------------------
+// 3. Defender: w3wp.exe compiling VB.NET, rare per device (baseline 30 days, report new).
+let lookback = 30d;
+let recent = 1d;
+DeviceProcessEvents
+| where Timestamp > ago(lookback)
+| where InitiatingProcessFileName =~ "w3wp.exe" and FileName in~ ("vbc.exe", "csc.exe")
+| where ProcessCommandLine has "Temporary ASP.NET Files"
+| summarize FirstSeen = min(Timestamp), LastSeen = max(Timestamp), Count = count(),
+            Compilers = make_set(FileName), AppPools = make_set(InitiatingProcessCommandLine, 10)
+        by DeviceId, DeviceName
+| where FirstSeen > ago(recent) or (set_has_element(Compilers, "vbc.exe") and LastSeen > ago(recent))
+| order by LastSeen desc
+
+// ---------------------------------------------------------------------------------------
+// 4. Defender: correlate the compile with an exploit-shaped request on the same host (needs W3CIISLog).
+let LS = unicode_codepoints_to_string(dynamic([8232]));   // U+2028
+let compiles = DeviceProcessEvents
+    | where Timestamp > ago(7d)
+    | where InitiatingProcessFileName =~ "w3wp.exe" and FileName =~ "vbc.exe"
+    | project CompileTime = Timestamp, DeviceName = tolower(tostring(split(DeviceName, ".")[0])), ProcessCommandLine;
+W3CIISLog
+| where TimeGenerated > ago(7d)
+| where csUriStem has "aspnet_webadmin_b03f5f7f11d50a3a" or csUriStem has "%E2%80%A8" or csUriStem has LS
+| extend DeviceName = tolower(tostring(split(Computer, ".")[0]))
+| join kind=inner compiles on DeviceName
+| where abs(datetime_diff("second", CompileTime, TimeGenerated)) <= 30
+| project TimeGenerated, CompileTime, DeviceName, cIP, csUriStem, scStatus, ProcessCommandLine
+
+// ---------------------------------------------------------------------------------------
+// 5. Defender: post-exploitation children of the IIS worker.
+DeviceProcessEvents
+| where Timestamp > ago(14d)
+| where InitiatingProcessFileName =~ "w3wp.exe"
+| where FileName in~ ("cmd.exe", "powershell.exe", "pwsh.exe", "whoami.exe", "net.exe", "net1.exe",
+                      "nltest.exe", "certutil.exe", "bitsadmin.exe", "mshta.exe", "rundll32.exe",
+                      "regsvr32.exe", "wmic.exe", "curl.exe", "systeminfo.exe", "tasklist.exe")
+| project Timestamp, DeviceName, InitiatingProcessCommandLine, FileName, ProcessCommandLine, AccountName
+
+// ---------------------------------------------------------------------------------------
+// 6. Defender: compilation artifacts and App_Web assemblies loaded by the worker.
+DeviceFileEvents
+| where Timestamp > ago(14d)
+| where InitiatingProcessFileName =~ "w3wp.exe" and FolderPath has "Temporary ASP.NET Files"
+| where FileName endswith ".vb" or FileName endswith ".cmdline" or FileName endswith ".compiled"
+| project Timestamp, DeviceName, ActionType, FolderPath, FileName, SHA256
+| join kind=leftouter (
+    DeviceImageLoadEvents
+    | where Timestamp > ago(14d)
+    | where InitiatingProcessFileName =~ "w3wp.exe" and FolderPath has "Temporary ASP.NET Files" and FileName startswith "App_Web_"
+    | project LoadTime = Timestamp, DeviceName, LoadedAssembly = FileName, LoadedSHA256 = SHA256
+  ) on DeviceName
+| where isempty(LoadTime) or abs(datetime_diff("second", LoadTime, Timestamp)) <= 30
+
+// ---------------------------------------------------------------------------------------
+// 7. Defender: outbound connections by w3wp.exe right after a VB compile (callback payloads).
+let compiles = DeviceProcessEvents
+    | where Timestamp > ago(7d)
+    | where InitiatingProcessFileName =~ "w3wp.exe" and FileName =~ "vbc.exe"
+    | project CompileTime = Timestamp, DeviceId, WorkerPid = InitiatingProcessId;
+DeviceNetworkEvents
+| where Timestamp > ago(7d)
+| where InitiatingProcessFileName =~ "w3wp.exe" and RemoteIPType == "Public"
+| join kind=inner compiles on DeviceId
+| where InitiatingProcessId == WorkerPid and Timestamp between (CompileTime .. (CompileTime + 2m))
+| project Timestamp, DeviceName, RemoteIP, RemotePort, RemoteUrl, CompileTime
